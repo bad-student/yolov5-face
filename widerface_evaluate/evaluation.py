@@ -11,8 +11,30 @@ import pickle
 import argparse
 import numpy as np
 from scipy.io import loadmat
-from bbox import bbox_overlaps
-from IPython import embed
+try:
+    from bbox import bbox_overlaps
+except ImportError:
+    def bbox_overlaps(boxes, query_boxes):
+        """Pure-NumPy fallback when Cython bbox extension is not compiled."""
+        boxes = np.asarray(boxes, dtype=np.float64)
+        query_boxes = np.asarray(query_boxes, dtype=np.float64)
+        iw = np.maximum(
+            0.0,
+            np.minimum(boxes[:, None, 2], query_boxes[None, :, 2])
+            - np.maximum(boxes[:, None, 0], query_boxes[None, :, 0])
+            + 1.0,
+        )
+        ih = np.maximum(
+            0.0,
+            np.minimum(boxes[:, None, 3], query_boxes[None, :, 3])
+            - np.maximum(boxes[:, None, 1], query_boxes[None, :, 1])
+            + 1.0,
+        )
+        inter = iw * ih
+        area1 = (boxes[:, 2] - boxes[:, 0] + 1.0) * (boxes[:, 3] - boxes[:, 1] + 1.0)
+        area2 = (query_boxes[:, 2] - query_boxes[:, 0] + 1.0) * (query_boxes[:, 3] - query_boxes[:, 1] + 1.0)
+        union = area1[:, None] + area2[None, :] - inter
+        return np.where(union > 0, inter / union, 0.0)
 
 
 def get_gt_boxes(gt_dir):
@@ -102,14 +124,14 @@ def read_pred_file(filepath):
 
 
 def get_preds(pred_dir):
-    events = os.listdir(pred_dir)
+    events = [e for e in os.listdir(pred_dir) if os.path.isdir(os.path.join(pred_dir, e))]
     boxes = dict()
     pbar = tqdm.tqdm(events)
 
     for event in pbar:
         pbar.set_description('Reading Predictions ')
         event_dir = os.path.join(pred_dir, event)
-        event_images = os.listdir(event_dir)
+        event_images = [f for f in os.listdir(event_dir) if f.endswith('.txt')]
         current_event = dict()
         for imgtxt in event_images:
             imgname, _boxes = read_pred_file(os.path.join(event_dir, imgtxt))
@@ -136,6 +158,8 @@ def norm_score(pred):
             min_score = min(_min, min_score)
 
     diff = max_score - min_score
+    if diff == 0:
+        return
     for _, k in pred.items():
         for _, v in k.items():
             if len(v) == 0:
@@ -199,8 +223,8 @@ def img_pr_info(thresh_num, pred_info, proposal_list, pred_recall):
 def dataset_pr_info(thresh_num, pr_curve, count_face):
     _pr_curve = np.zeros((thresh_num, 2))
     for i in range(thresh_num):
-        _pr_curve[i, 0] = pr_curve[i, 1] / pr_curve[i, 0]
-        _pr_curve[i, 1] = pr_curve[i, 1] / count_face
+        _pr_curve[i, 0] = pr_curve[i, 1] / pr_curve[i, 0] if pr_curve[i, 0] > 0 else 0.0
+        _pr_curve[i, 1] = pr_curve[i, 1] / count_face if count_face > 0 else 0.0
     return _pr_curve
 
 

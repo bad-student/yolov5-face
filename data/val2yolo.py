@@ -66,14 +66,10 @@ if __name__ == '__main__':
         exit(1)
 
     if len(sys.argv) == 2:
-        if not os.path.isdir('widerface'):
-            os.mkdir('widerface')
-        if not os.path.isdir('widerface/val'):
-            os.mkdir('widerface/val')
-
         save_path = 'widerface/val'
     else:
         save_path = sys.argv[2]
+    os.makedirs(save_path, exist_ok=True)
 
     datas = wider2face(root_path, phase='val')
     for idx, data in enumerate(datas.keys()):

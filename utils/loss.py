@@ -166,16 +166,8 @@ def compute_loss(p, targets, model):  # predictions, targets, model
             # with open('targets.txt', 'a') as file:
             #     [file.write('%11.5g ' * 4 % tuple(x) + '\n') for x in torch.cat((txy[i], twh[i]), 1)]
 
-            #landmarks loss
-            #plandmarks = ps[:,5:15].sigmoid() * 8. - 4.
-            plandmarks = ps[:,5:15]
-
-            plandmarks[:, 0:2] = plandmarks[:, 0:2] * anchors[i]
-            plandmarks[:, 2:4] = plandmarks[:, 2:4] * anchors[i]
-            plandmarks[:, 4:6] = plandmarks[:, 4:6] * anchors[i]
-            plandmarks[:, 6:8] = plandmarks[:, 6:8] * anchors[i]
-            plandmarks[:, 8:10] = plandmarks[:,8:10] * anchors[i]
-
+            # landmarks loss (non-inplace for PyTorch 2.x autograd safety)
+            plandmarks = ps[:, 5:15] * anchors[i].repeat(1, 5)
             lmark += landmarks_loss(plandmarks, tlandmarks[i], lmks_mask[i])
 
 
@@ -245,7 +237,7 @@ def build_targets(p, targets, model):
 
         # Append
         a = t[:, 16].long()  # anchor indices
-        indices.append((b, a, gj.clamp_(0, gain[3] - 1), gi.clamp_(0, gain[2] - 1)))  # image, anchor, grid indices
+        indices.append((b, a, gj.clamp_(0, int(gain[3] - 1)), gi.clamp_(0, int(gain[2] - 1))))  # image, anchor, grid indices
         tbox.append(torch.cat((gxy - gij, gwh), 1))  # box
         anch.append(anchors[a])  # anchors
         tcls.append(c)  # class

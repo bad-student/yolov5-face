@@ -112,11 +112,11 @@ def detect(model, img0):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--weights', nargs='+', type=str, default='runs/train/exp5/weights/last.pt', help='model.pt path(s)')
+    parser.add_argument('--weights', nargs='+', type=str, default='weights/yolov5n-face.pt', help='model.pt path(s)')
     parser.add_argument('--img-size', type=int, default=640, help='inference size (pixels)')
     parser.add_argument('--conf-thres', type=float, default=0.02, help='object confidence threshold')
     parser.add_argument('--iou-thres', type=float, default=0.5, help='IOU threshold for NMS')
-    parser.add_argument('--device', default='0', help='cuda device, i.e. 0 or 0,1,2,3 or cpu')
+    parser.add_argument('--device', default='', help='cuda device, i.e. 0 or 0,1,2,3 or cpu')
     parser.add_argument('--agnostic-nms', action='store_true', help='class-agnostic NMS')
     parser.add_argument('--augment', action='store_true', help='augmented inference')
     parser.add_argument('--update', action='store_true', help='update all models')
@@ -125,46 +125,45 @@ if __name__ == '__main__':
     parser.add_argument('--name', default='exp', help='save results to project/name')
     parser.add_argument('--exist-ok', action='store_true', help='existing project/name ok, do not increment')
     parser.add_argument('--save_folder', default='./widerface_evaluate/widerface_txt/', type=str, help='Dir to save txt results')
-    parser.add_argument('--dataset_folder', default='../WiderFace/val/images/', type=str, help='dataset path')
-    parser.add_argument('--folder_pict', default='/yolov5-face/data/widerface/val/wider_val.txt', type=str, help='folder_pict')
+    parser.add_argument('--dataset_folder', default='../datasets/widerface/original/val/images', type=str, help='WIDER val images path')
+    parser.add_argument('--folder_pict', default='', type=str, help='Optional mapping txt for flat image folder')
     opt = parser.parse_args()
     print(opt)
 
-    # changhy : read folder_pict
     pict_folder = {}
-    with open(opt.folder_pict, 'r') as f:
-        lines = f.readlines()
-        for line in lines:
-            line = line.strip().split('/')
-            pict_folder[line[-1]] = line[-2]
+    if opt.folder_pict and os.path.isfile(opt.folder_pict):
+        with open(opt.folder_pict, 'r') as f:
+            for line in f:
+                parts = line.strip().split('/')
+                if len(parts) >= 2:
+                    pict_folder[parts[-1]] = parts[-2]
+
+    # Support both standard nested WIDER_val/images/<event>/*.jpg and flat folder + folder_pict
+    image_paths = sorted(glob.glob(os.path.join(opt.dataset_folder, '*', '*.jpg')))
+    if not image_paths:
+        image_paths = sorted(glob.glob(os.path.join(opt.dataset_folder, '*.jpg')))
+    assert image_paths, f'No .jpg images found under {opt.dataset_folder}'
 
     # Load model
     device = select_device(opt.device)
     model = attempt_load(opt.weights, map_location=device)  # load FP32 model
     with torch.no_grad():
-        # testing dataset
-        testset_folder = opt.dataset_folder
-
-        for image_path in tqdm(glob.glob(os.path.join(testset_folder, '*'))):
-            if image_path.endswith('.txt'):
-                continue
+        for image_path in tqdm(image_paths):
             img0 = cv2.imread(image_path)  # BGR
             if img0 is None:
                 print(f'ignore : {image_path}')
                 continue
             boxes = detect(model, img0)
-            # --------------------------------------------------------------------
             image_name = os.path.basename(image_path)
+            event_name = pict_folder.get(image_name, os.path.basename(os.path.dirname(image_path)))
             txt_name = os.path.splitext(image_name)[0] + ".txt"
-            save_name = os.path.join(opt.save_folder, pict_folder[image_name], txt_name)
-            dirname = os.path.dirname(save_name)
-            if not os.path.isdir(dirname):
-                os.makedirs(dirname)
+            save_name = os.path.join(opt.save_folder, event_name, txt_name)
+            os.makedirs(os.path.dirname(save_name), exist_ok=True)
             with open(save_name, "w") as fd:
-                file_name = os.path.basename(save_name)[:-4] + "\n"            
+                file_name = os.path.basename(save_name)[:-4] + "\n"
                 bboxs_num = str(len(boxes)) + "\n"
                 fd.write(file_name)
                 fd.write(bboxs_num)
                 for box in boxes:
-                    fd.write('%d %d %d %d %.03f' % (box[0], box[1], box[2], box[3], box[4] if box[4] <= 1 else 1) + '\n')
+                    fd.write('%d %d %d %d %.03f\n' % (box[0], box[1], box[2], box[3], box[4] if box[4] <= 1 else 1))
         print('done.')

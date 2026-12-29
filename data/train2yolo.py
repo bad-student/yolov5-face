@@ -1,9 +1,11 @@
+import os
 import os.path
+import shutil
 import sys
-import torch
-import torch.utils.data as data
 import cv2
 import numpy as np
+import torch
+import torch.utils.data as data
 
 
 class WiderFaceDetection(data.Dataset):
@@ -114,14 +116,10 @@ if __name__ == '__main__':
     original_path = sys.argv[1]
 
     if len(sys.argv) == 2:
-        if not os.path.isdir('widerface'):
-            os.mkdir('widerface')
-        if not os.path.isdir('widerface/train'):
-            os.mkdir('widerface/train')
-
         save_path = 'widerface/train'
     else:
         save_path = sys.argv[2]
+    os.makedirs(save_path, exist_ok=True)
 
     if not os.path.isfile(os.path.join(original_path, 'label.txt')):
         print('Missing label.txt file.')
@@ -130,19 +128,23 @@ if __name__ == '__main__':
     aa = WiderFaceDetection(os.path.join(original_path, 'label.txt'))
 
     for i in range(len(aa.imgs_path)):
-        print(i, aa.imgs_path[i])
-        img = cv2.imread(aa.imgs_path[i])
-        base_img = os.path.basename(aa.imgs_path[i])
-        base_txt = os.path.basename(aa.imgs_path[i])[:-4] + ".txt"
+        img_path = aa.imgs_path[i]
+        img = cv2.imread(img_path)
+        if img is None:
+            print(f'[WARN] skip unreadable image: {img_path}')
+            continue
+        if (i + 1) % 500 == 0 or i == 0:
+            print(f'[{i + 1}/{len(aa.imgs_path)}] {img_path}')
+        base_img = os.path.basename(img_path)
+        base_txt = os.path.splitext(base_img)[0] + ".txt"
         save_img_path = os.path.join(save_path, base_img)
         save_txt_path = os.path.join(save_path, base_txt)
         with open(save_txt_path, "w") as f:
             height, width, _ = img.shape
             labels = aa.words[i]
-            annotations = np.zeros((0, 14))
             if len(labels) == 0:
                 continue
-            for idx, label in enumerate(labels):
+            for label in labels:
                 annotation = np.zeros((1, 14))
                 # bbox
                 label[0] = max(0, label[0])
@@ -153,9 +155,6 @@ if __name__ == '__main__':
                 annotation[0, 1] = (label[1] + label[3] / 2) / height  # cy
                 annotation[0, 2] = label[2] / width  # w
                 annotation[0, 3] = label[3] / height  # h
-                #if (label[2] -label[0]) < 8 or (label[3] - label[1]) < 8:
-                #    img[int(label[1]):int(label[3]), int(label[0]):int(label[2])] = 127
-                #    continue
                 # landmarks
                 annotation[0, 4] = label[4] / width  # l0_x
                 annotation[0, 5] = label[5] / height  # l0_y
@@ -167,10 +166,7 @@ if __name__ == '__main__':
                 annotation[0, 11] = label[14] / height  # l3_y
                 annotation[0, 12] = label[16] / width  # l4_x
                 annotation[0, 13] = label[17] / height  # l4_y
-                str_label = "0 "
-                for i in range(len(annotation[0])):
-                    str_label = str_label + " " + str(annotation[0][i])
-                str_label = str_label.replace('[', '').replace(']', '')
-                str_label = str_label.replace(',', '') + '\n'
+                str_label = "0 " + " ".join(str(v) for v in annotation[0]) + "\n"
                 f.write(str_label)
-        cv2.imwrite(save_img_path, img)
+        shutil.copy2(img_path, save_img_path)
+    print(f'Done: converted {len(aa.imgs_path)} images to {save_path}')

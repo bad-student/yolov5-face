@@ -1,142 +1,102 @@
-"""Exports a YOLOv5 *.pt model to ONNX and TorchScript formats
+"""Export a YOLOv5-Face *.pt model to ONNX (with optional onnxsim simplification and ORT verification).
 
 Usage:
-    $ export PYTHONPATH="$PWD" && python models/export.py --weights ./weights/yolov5s.pt --img 640 --batch 1
+    python3 export.py --weights weights/yolov5n-face.pt --img_size 640 640 --batch_size 1 --simplify
 """
 
 import argparse
 import sys
 import time
 
-sys.path.append('./')  # to run '$ python *.py' files in subdirectories
+sys.path.append('./')
 
+import onnx
 import torch
 import torch.nn as nn
 
 import models
 from models.experimental import attempt_load
 from utils.activations import Hardswish, SiLU
-from utils.general import set_logging, check_img_size
-import onnx
+from utils.general import check_img_size, set_logging
+
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--weights', type=str, default='./yolov5s.pt', help='weights path')  # from yolov5/models/
-    parser.add_argument('--img_size', nargs='+', type=int, default=[640, 640], help='image size')  # height, width
+    parser.add_argument('--weights', type=str, default='weights/yolov5n-face.pt', help='weights path')
+    parser.add_argument('--img_size', nargs='+', type=int, default=[640, 640], help='image size [h, w]')
     parser.add_argument('--batch_size', type=int, default=1, help='batch size')
-    parser.add_argument('--dynamic', action='store_true', default=False, help='enable dynamic axis in onnx model')
-    parser.add_argument('--onnx2pb', action='store_true', default=False, help='export onnx to pb')
-    parser.add_argument('--onnx_infer', action='store_true', default=True, help='onnx infer test')
-    #=======================TensorRT=================================
-    parser.add_argument('--onnx2trt', action='store_true', default=False, help='export onnx to tensorrt')
-    parser.add_argument('--fp16_trt', action='store_true', default=False, help='fp16 infer')
-    #================================================================
+    parser.add_argument('--opset', type=int, default=12, help='ONNX opset version')
+    parser.add_argument('--dynamic', action='store_true', default=False, help='enable dynamic batch axis')
+    parser.add_argument('--simplify', action='store_true', default=False, help='simplify ONNX with onnxsim')
+    parser.add_argument('--no_onnx_infer', action='store_true', default=False, help='skip ORT consistency check')
     opt = parser.parse_args()
-    opt.img_size *= 2 if len(opt.img_size) == 1 else 1  # expand
+    opt.img_size *= 2 if len(opt.img_size) == 1 else 1
     print(opt)
     set_logging()
     t = time.time()
 
     # Load PyTorch model
-    model = attempt_load(opt.weights, map_location=torch.device('cpu'))  # load FP32 model
-    delattr(model.model[-1], 'anchor_grid')
-    model.model[-1].anchor_grid=[torch.zeros(1)] * 3 # nl=3 number of detection layers
+    model = attempt_load(opt.weights, map_location=torch.device('cpu'))
+    nl = model.model[-1].nl
+    if hasattr(model.model[-1], 'anchor_grid'):
+        delattr(model.model[-1], 'anchor_grid')
+    model.model[-1].anchor_grid = [torch.zeros(1)] * nl
     model.model[-1].export_cat = True
     model.eval()
-    labels = model.names
 
-    # Checks
-    gs = int(max(model.stride))  # grid size (max stride)
-    opt.img_size = [check_img_size(x, gs) for x in opt.img_size]  # verify img_size are gs-multiples
+    gs = int(max(model.stride))
+    opt.img_size = [check_img_size(x, gs) for x in opt.img_size]
+    img = torch.zeros(opt.batch_size, 3, *opt.img_size)
 
-    # Input
-    img = torch.zeros(opt.batch_size, 3, *opt.img_size)  # image size(1,3,320,192) iDetection
-
-    # Update model
-    for k, m in model.named_modules():
-        m._non_persistent_buffers_set = set()  # pytorch 1.6.0 compatibility
-        if isinstance(m, models.common.Conv):  # assign export-friendly activations
+    for _, m in model.named_modules():
+        m._non_persistent_buffers_set = set()
+        if isinstance(m, models.common.Conv):
             if isinstance(m.act, nn.Hardswish):
                 m.act = Hardswish()
             elif isinstance(m.act, nn.SiLU):
                 m.act = SiLU()
-        # elif isinstance(m, models.yolo.Detect):
-        #     m.forward = m.forward_export  # assign forward (optional)
-        if isinstance(m, models.common.ShuffleV2Block):#shufflenet block nn.SiLU
+        if isinstance(m, models.common.ShuffleV2Block):
             for i in range(len(m.branch1)):
                 if isinstance(m.branch1[i], nn.SiLU):
                     m.branch1[i] = SiLU()
             for i in range(len(m.branch2)):
                 if isinstance(m.branch2[i], nn.SiLU):
                     m.branch2[i] = SiLU()
-    y = model(img)  # dry run
 
-    # ONNX export
-    print('\nStarting ONNX export with onnx %s...' % onnx.__version__)
-    f = opt.weights.replace('.pt', '.onnx')  # filename
-    model.fuse()  # only for ONNX
-    input_names=['input']
-    output_names=['output']
-    torch.onnx.export(model, img, f, verbose=False, opset_version=12, 
-        input_names=input_names,
-        output_names=output_names,
-        dynamic_axes = {'input': {0: 'batch'},
-                        'output': {0: 'batch'}
-                        } if opt.dynamic else None)
+    with torch.no_grad():
+        y = model(img)  # dry run before fuse
 
-    # Checks
-    onnx_model = onnx.load(f)  # load onnx model
-    onnx.checker.check_model(onnx_model)  # check onnx model
-    print('ONNX export success, saved as %s' % f)
-    # Finish
-    print('\nExport complete (%.2fs). Visualize with https://github.com/lutzroeder/netron.' % (time.time() - t))
+    f = opt.weights.replace('.pt', '.onnx')
+    model.fuse()
+    print(f'\nStarting ONNX export with onnx {onnx.__version__} (opset {opt.opset})...')
+    torch.onnx.export(
+        model,
+        img,
+        f,
+        verbose=False,
+        opset_version=opt.opset,
+        input_names=['input'],
+        output_names=['output'],
+        dynamic_axes={'input': {0: 'batch'}, 'output': {0: 'batch'}} if opt.dynamic else None,
+    )
 
+    onnx_model = onnx.load(f)
+    onnx.checker.check_model(onnx_model)
 
-    # onnx infer
-    if opt.onnx_infer:
-        import onnxruntime
+    if opt.simplify:
+        import onnxsim
+        onnx_model, ok = onnxsim.simplify(onnx_model)
+        assert ok, 'onnxsim simplification failed'
+        onnx.save(onnx_model, f)
+        print(f'Simplified ONNX saved to {f}')
+
+    print(f'ONNX export success: {f} ({time.time() - t:.2f}s)')
+
+    if not opt.no_onnx_infer:
         import numpy as np
-        providers =  ['CPUExecutionProvider']
-        session = onnxruntime.InferenceSession(f, providers=providers)
-        im = img.cpu().numpy().astype(np.float32) # torch to numpy
+        import onnxruntime as ort
+        session = ort.InferenceSession(f, providers=['CPUExecutionProvider'])
+        im = img.cpu().numpy().astype(np.float32)
         y_onnx = session.run([session.get_outputs()[0].name], {session.get_inputs()[0].name: im})[0]
-        print("pred's shape is ",y_onnx.shape)
-        print("max(|torch_pred - onnx_pred|） =",abs(y.cpu().numpy()-y_onnx).max())
-
-
-    # TensorRT export
-    if opt.onnx2trt:
-        from torch2trt.trt_model import ONNX_to_TRT
-        print('\nStarting TensorRT...')
-        ONNX_to_TRT(onnx_model_path=f,trt_engine_path=f.replace('.onnx', '.trt'),fp16_mode=opt.fp16_trt)
-
-    # PB export
-    if opt.onnx2pb:
-        print('download the newest onnx_tf by https://github.com/onnx/onnx-tensorflow/tree/master/onnx_tf')
-        from onnx_tf.backend import prepare
-        import tensorflow as tf
-
-        outpb = f.replace('.onnx', '.pb')  # filename
-        # strict=True maybe leads to KeyError: 'pyfunc_0', check: https://github.com/onnx/onnx-tensorflow/issues/167
-        tf_rep = prepare(onnx_model, strict=False)  # prepare tf representation
-        tf_rep.export_graph(outpb)  # export the model
-
-        out_onnx = tf_rep.run(img) # onnx output
-
-        # check pb
-        with tf.Graph().as_default():
-            graph_def = tf.GraphDef()
-            with open(outpb, "rb") as f:
-                graph_def.ParseFromString(f.read())
-                tf.import_graph_def(graph_def, name="")
-            with tf.Session() as sess:
-                init = tf.global_variables_initializer()
-                input_x = sess.graph.get_tensor_by_name(input_names[0]+':0')  # input
-                outputs = []
-                for i in output_names:
-                    outputs.append(sess.graph.get_tensor_by_name(i+':0'))
-                out_pb = sess.run(outputs, feed_dict={input_x: img})
-
-        print(f'out_pytorch {y}')
-        print(f'out_onnx {out_onnx}')
-        print(f'out_pb {out_pb}')
+        print('ONNX output shape:', y_onnx.shape)
+        print('max(|torch_pred - onnx_pred|) =', np.abs(y.cpu().numpy() - y_onnx).max())

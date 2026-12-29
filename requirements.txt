@@ -1,0 +1,19 @@
+# Target cloud env: PyTorch 2.4.1 + CUDA 12.1 + Python 3.10 (Ubuntu 22.04)
+# Keep image-preinstalled torch/torchvision; only install extra deps below.
+numpy<2
+opencv-python
+PyYAML>=5.3.1
+scipy>=1.4.1
+tqdm>=4.41.0
+matplotlib>=3.2.2
+Pillow
+pandas
+seaborn
+tensorboard
+
+# Benchmarking & deployment
+thop
+onnx
+onnxsim
+onnxruntime
+Cython
